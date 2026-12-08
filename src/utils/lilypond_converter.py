@@ -189,17 +189,25 @@ def json_to_lilypond(score_data: Dict[str, Any]) -> str:
     Assembles code into structured staffs and voices using concurrent compilation.
     """
     try:
-        # Handle 'currentSelection' raw input format
-        if "startStaff" in score_data and "elements" in score_data and isinstance(score_data["elements"], list):
-            elements_by_staff = {}
-            for elem in score_data["elements"]:
-                s_idx = elem.get("staff", score_data.get("startStaff", 0))
-                s_name = f"staff{s_idx}"
-                if s_name not in elements_by_staff:
-                    elements_by_staff[s_name] = []
-                elements_by_staff[s_name].append(elem)
+        # Handle 'currentSelection' raw input format (both list and dict-by-staff payloads)
+        if "startStaff" in score_data and "elements" in score_data and isinstance(score_data["elements"], (list, dict)):
+            elements_by_staff: Dict[str, List[Dict[str, Any]]] = {}
+            if isinstance(score_data["elements"], dict):
+                for s_name, elems in score_data["elements"].items():
+                    if isinstance(elems, list):
+                        elements_by_staff[s_name] = elems
+            else:
+                for elem in score_data["elements"]:
+                    s_idx = elem.get("staff", score_data.get("startStaff", 0))
+                    s_name = f"staff{s_idx}"
+                    if s_name not in elements_by_staff:
+                        elements_by_staff[s_name] = []
+                    elements_by_staff[s_name].append(elem)
                 
-            staff_names = sorted(list(elements_by_staff.keys()), key=lambda x: int(x.replace("staff", "")))
+            staff_names = sorted(
+                list(elements_by_staff.keys()),
+                key=lambda x: int(x.replace("staff", "")) if x.startswith("staff") and x[5:].isdigit() else 0
+            )
         else:
             # Handle 'getScore' or standard wrapped output
             staves_info = score_data.get("staves", [])

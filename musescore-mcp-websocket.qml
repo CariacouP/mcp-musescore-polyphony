@@ -458,25 +458,40 @@ MuseScore {
         var validation = validateParams(params, ["measure"]);
         if (!validation.valid) return validation;
 
-        return executeWithUndo(function() {
-            var score = getScoreSummary();
-            if (params.measure < 1 || params.measure > score.measures.length) {
-                return { error: "Invalid measure number" };
+        var score = getScoreSummary();
+        if (score.error) return score;
+        if (params.measure < 1 || params.measure > score.measures.length) {
+            return { error: "Invalid measure number" };
+        }
+        var measureIdx = params.measure - 1;
+        var measure = score.measures[measureIdx];
+        var startTick = measure.startTick;
+        var endTick = (measureIdx + 1 < score.measures.length)
+            ? score.measures[measureIdx + 1].startTick
+            : curScore.lastSegment.tick;
+
+        curScore.selection.clear();
+        curScore.selection.selectRange(startTick, endTick, 0, curScore.nstaves);
+
+        var res = syncStateToSelection();
+        if (res.error) return res;
+
+        return {
+            success: true,
+            measure: params.measure,
+            currentSelection: selectionState,
+            currentScore: {
+                title: score.title,
+                scoreName: score.scoreName,
+                filePath: score.filePath,
+                dirty: score.dirty,
+                numMeasures: score.numMeasures,
+                staves: score.staves,
+                measures: score.measures.map(function(m) {
+                    return { measure: m.measure, startTick: m.startTick, durationTicks: m.durationTicks };
+                })
             }
-            var measureIdx = params.measure - 1;
-            var measure = score.measures[measureIdx];
-            var startTick = measure.startTick;
-            
-            var endTick = (measureIdx + 1 < score.measures.length) ? score.measures[measureIdx + 1].startTick : curScore.lastSegment.tick;
-            
-            curScore.selection.clear();
-            curScore.selection.selectRange(startTick, endTick, 0, curScore.nstaves);
-            
-            var res = syncStateToSelection();
-            if (res.error) return res;
-            
-            return { success: true, currentSelection: selectionState };
-        });
+        };
     }
 
     function nextElement(params) {
@@ -1217,99 +1232,131 @@ MuseScore {
     function getScoreSummary() {
         if (!curScore) return { error: "No score open" };
 
-        return executeWithUndo(function() {
-            var tempState = selectionState;
-            var score = {
-                title: curScore.metaTag("workTitle") || curScore.title || "",
-                numMeasures: curScore.nmeasures,
-                measures: [],
-                staves: []
-            };
+        var safeTitle = "";
+        var safeScoreName = "";
+        var safeFilePath = "";
+        var safeDirty = null;
+        try { safeTitle = curScore.metaTag("workTitle") || curScore.title || ""; } catch (e) {}
+        try { safeScoreName = curScore.scoreName || ""; } catch (e) {}
+        try { safeFilePath = curScore.path || ""; } catch (e) {}
+        try {
+            if (typeof curScore.dirty !== "undefined") {
+                safeDirty = Boolean(curScore.dirty);
+            } else if (typeof curScore.isDirty !== "undefined") {
+                safeDirty = Boolean(curScore.isDirty);
+            }
+        } catch (e) {}
+
+        var score = {
+            title: safeTitle,
+            scoreName: safeScoreName,
+            filePath: safeFilePath,
+            dirty: safeDirty,
+            readTimestamp: new Date().toISOString(),
+            numMeasures: curScore.nmeasures,
+            measures: [],
+            staves: []
+        };
+        
+        // Analyze staves directly from live curScore (no cache, no undo transaction)
+        for (var i = 0; i < curScore.nstaves; i++) {
+            var staff = curScore.staves && curScore.staves[i] || 
+                       (typeof curScore.staff === "function" ? curScore.staff(i) : null);
             
-            // Analyze staves
-            for (var i = 0; i < curScore.nstaves; i++) {
-                var staff = curScore.staves && curScore.staves[i] || 
-                           (typeof curScore.staff === "function" ? curScore.staff(i) : null);
-                
-                score.staves.push({
-                    name: `staff${i}`,
-                    shortName: staff ? staff.shortName : "",
-                    visible: staff ? !staff.invisible : true
-                });
+            score.staves.push({
+                name: `staff${i}`,
+                shortName: staff ? staff.shortName : "",
+                visible: staff ? !staff.invisible : true
+            });
+        }
+
+        // Analyze measures using a fresh cursor on live curScore
+        var cursor = curScore.newCursor();
+        cursor.track = 0;
+        cursor.rewind(0);
+        var measureBoundaries = [];
+
+        // Get measure boundaries
+        for (var i = 0; i < curScore.nmeasures; i++) {
+            var measure = {
+                measure: i + 1, 
+                startTick: cursor.tick,
+                durationTicks: 0,
+                numElements: 0, 
+                elements: {}
+            };
+
+            for (var j = 0; j < curScore.nstaves; j++) {
+                measure.elements[`staff${j}`] = [];
             }
 
-            // Analyze measures
-            var cursor = createCursor({startTick: 0});
-            var measureBoundaries = [];
+            measureBoundaries.push(cursor.tick);
+            score.measures.push(measure);
+            cursor.nextMeasure();
+        }
 
-            // Get measure boundaries
-            for (var i = 0; i < curScore.nmeasures; i++) {
-                var measure = {
-                    measure: i + 1, 
-                    startTick: cursor.tick,
-                    numElements: 0, 
-                    elements: {}
-                };
+        // Compute exact measure durations from measure boundaries
+        var lastTick = 0;
+        try { lastTick = curScore.lastSegment ? curScore.lastSegment.tick : 0; } catch (e) {}
+        for (var mIdx = 0; mIdx < score.measures.length; mIdx++) {
+            if (mIdx + 1 < score.measures.length) {
+                score.measures[mIdx].durationTicks = score.measures[mIdx + 1].startTick - score.measures[mIdx].startTick;
+            } else if (lastTick > score.measures[mIdx].startTick) {
+                score.measures[mIdx].durationTicks = lastTick - score.measures[mIdx].startTick;
+            }
+        }
 
-                for (var j = 0; j < curScore.nstaves; j++) {
-                    measure.elements[`staff${j}`] = [];
+        // Process elements for each staff
+        for (var k = 0; k < curScore.nstaves; k++) {
+            cursor.track = k * 4;
+            cursor.rewind(0);
+            var currentSegment = cursor.segment;
+
+            while (currentSegment) {
+                var measureIdx = -1;
+                for (var bCount = 0; bCount < measureBoundaries.length; bCount++) {
+                    if (measureBoundaries[bCount] <= currentSegment.tick) {
+                        measureIdx = bCount;
+                    }
                 }
-
-                measureBoundaries.push(cursor.tick);
-                score.measures.push(measure);
-                cursor.nextMeasure();
-            }
-
-            // Process elements for each staff
-            for (var k = 0; k < curScore.nstaves; k++) {
-                cursor.track = k * 4;
-                cursor.rewind(0);
-                var currentSegment = cursor.segment;
-
-                while (currentSegment) {
-                    var measureIdx = -1;
-                    for (var bCount = 0; bCount < measureBoundaries.length; bCount++) {
-                        if (measureBoundaries[bCount] <= currentSegment.tick) {
-                            measureIdx = bCount;
-                        }
-                    }
-
-                    // Extract annotations (like Dynamics, Text, Fermata)
-                    if (currentSegment.annotations) {
-                        for (var a = 0; a < 20; a++) {
-                            var annot = currentSegment.annotations[a];
-                            if (!annot) break;
-                            
-                            var processedAnnot = processElement(annot);
-                            if (processedAnnot) {
-                                processedAnnot.startTick = currentSegment.tick;
-                                processedAnnot.voice = 0; // Default voice for annotations
-                                score.measures[measureIdx].elements[`staff${k}`].push(processedAnnot);
-                            }
-                        }
-                    }
-
-                    for (var v = 0; v < 4; v++) {
-                        var track = k * 4 + v;
-                        var el = currentSegment.elementAt(track);
-                        if (el) {
-                            score.measures[measureIdx].numElements++;
-                            var processedElement = processElement(el);
-                            if (processedElement) {
-                                processedElement.startTick = currentSegment.tick;
-                                processedElement.voice = v;
-                                score.measures[measureIdx].elements[`staff${k}`].push(processedElement);
-                            }
-                        }
-                    }
+                if (measureIdx < 0) {
                     currentSegment = currentSegment.next;
+                    continue;
                 }
-            }
 
-            // Restore state
-            selectionState = tempState;
-            return score;
-        });
+                // Extract annotations (like Dynamics, Text, Fermata)
+                if (currentSegment.annotations) {
+                    for (var a = 0; a < 20; a++) {
+                        var annot = currentSegment.annotations[a];
+                        if (!annot) break;
+                        
+                        var processedAnnot = processElement(annot);
+                        if (processedAnnot) {
+                            processedAnnot.startTick = currentSegment.tick;
+                            processedAnnot.voice = 0; // Default voice for annotations
+                            score.measures[measureIdx].elements[`staff${k}`].push(processedAnnot);
+                        }
+                    }
+                }
+
+                for (var v = 0; v < 4; v++) {
+                    var track = k * 4 + v;
+                    var el = currentSegment.elementAt(track);
+                    if (el) {
+                        score.measures[measureIdx].numElements++;
+                        var processedElement = processElement(el);
+                        if (processedElement) {
+                            processedElement.startTick = currentSegment.tick;
+                            processedElement.voice = v;
+                            score.measures[measureIdx].elements[`staff${k}`].push(processedElement);
+                        }
+                    }
+                }
+                currentSegment = currentSegment.next;
+            }
+        }
+
+        return score;
     }
 
     function testPolyphony(params) {
