@@ -1,11 +1,12 @@
-# MuseScore MCP Server
+# MuseScore MCP Server (Polyphony & LilyPond)
 
+[![CI](https://github.com/CariacouP/mcp-musescore-polyphony/actions/workflows/ci.yml/badge.svg)](https://github.com/CariacouP/mcp-musescore-polyphony/actions/workflows/ci.yml)
 [![GitHub stars](https://img.shields.io/github/stars/CariacouP/mcp-musescore-polyphony?style=social)](https://github.com/CariacouP/mcp-musescore-polyphony)
 [![GitHub forks](https://img.shields.io/github/forks/CariacouP/mcp-musescore-polyphony?style=social)](https://github.com/CariacouP/mcp-musescore-polyphony/network/members)
 [![GitHub license](https://img.shields.io/github/license/CariacouP/mcp-musescore-polyphony)](https://github.com/CariacouP/mcp-musescore-polyphony/blob/main/LICENSE)
 [![Python Version](https://img.shields.io/badge/python-3.12%2B-blue)](https://www.python.org/)
 
-A Model Context Protocol (MCP) server that provides programmatic control over MuseScore, via a WebSocket-based plugin system. This allows AI assistants like Claude to compose music, add lyrics, navigate scores, and control MuseScore directly.
+A Model Context Protocol (MCP) server that provides programmatic control over MuseScore via a WebSocket plugin, featuring automatic multi-voice LilyPond translation, choral harmony analysis, and persistent per-score memory. This allows AI assistants like Claude to read, analyze, and compose polyphonic music directly in MuseScore.
 
 ![Demo GIF](./assets/mcp-muse.gif)
 
@@ -35,7 +36,7 @@ First, save the QML plugin code to your MuseScore plugins directory:
 ### 3. Setup Python Environment
 
 ```bash
-git clone <your-repo>
+git clone https://github.com/CariacouP/mcp-musescore-polyphony.git
 cd mcp-musescore-polyphony
 python -m venv .venv
 source .venv/bin/activate  # On Windows: .venv\Scripts\activate
@@ -44,7 +45,7 @@ pip install -r requirements.txt
 
 ### 4. Configure Claude Desktop
 
-Add to your Claude Desktop configuration file:
+Copy `mcp_config.example.json` and add its contents to your Claude Desktop configuration file:
 
 **macOS**: `~/Library/Application Support/Claude/claude_desktop_config.json`
 **Windows**: `%APPDATA%\Claude\claude_desktop_config.json`
@@ -132,11 +133,13 @@ This MCP server provides comprehensive MuseScore control. **🌟 NEW in this for
 ### **Polyphony & LilyPond Integration**
 - **Temporal Rhythm Padding**: Voices with gaps or rests automatically receive LilyPond spacer sequences (`s4.`) to hold their mathematical place accurately.
 - **Concurrent Voice Rendering**: Full 4-voice (`\voiceOne`, `\voiceTwo`, etc.) arrays correctly structured and sharded per staff for advanced Agent processing.
+- `write_lilypond(lilypond_code, ...)` - Compile LilyPond syntax directly into batched MuseScore polyphonic actions with automatic measure appending.
 
 ### **Note & Rest Creation**
 - `add_note(pitch, duration, advance_cursor_after_action)` - Add notes with MIDI pitch
 - `add_rest(duration, advance_cursor_after_action)` - Add rests
 - `add_tuplet(duration, ratio, advance_cursor_after_action)` - Add tuplets (triplets, etc.)
+- `clear_annotations(prefix="@")` - Remove LLM/review StaffText and SystemText annotations starting with `prefix`
 
 ### **Measure Management**
 - `insert_measure()` - Insert measure at current position
@@ -149,11 +152,18 @@ This MCP server provides comprehensive MuseScore control. **🌟 NEW in this for
 - `set_title(title)` - Set score title
 
 ### **Score Information & Analysis**
-- `get_score()` - Get complete score analysis and structure
-- `check_harmony_rules(start_measure, end_measure)` - 🌟 Analyze score for harmony errors. Output is now categorized by severity (`[🔴 CRITIQUE]`, `[🟠 AVERTISSEMENT]`, `[🟡 INFO]`).
-- **🌟 MCP Prompt: `harmony_expert`** - A built-in LLM persona prompt that configures the AI to act as a contextual musical judge. It instructs the AI to intelligently filter out `AVERTISSEMENT` and `INFO` errors if they occur on weak beats or passing notes, ensuring high-quality, musically-aware feedback without false positives.
+- `get_score()` - Get complete score analysis and structure in LilyPond format
+- `check_harmony_rules(start_measure, end_measure, key=None)` - Analyze score for harmony, choral ergonomics, and voice-leading errors, categorized by severity (`[🔴 CRITIQUE]`, `[🟠 AVERTISSEMENT]`, `[🟡 INFO]`), with automatic filtering of accepted licences.
+- `simulate_harmony_changes(changes_json, ...)` - Simulate note edits in memory and re-run harmony checks before modifying the score.
+- **MCP Prompt: `harmony_expert`** - Built-in LLM persona prompt that configures the AI to act as a contextual musical judge and filter weak-beat/passing-note false positives.
 - `ping_musescore()` - Test connection to MuseScore
 - `connect_to_musescore()` - Establish WebSocket connection
+
+### **Persistent Score Memory (`.memory.md`)**
+- `read_score_memory()` - Load saved review passes, tonalities, and accepted harmony licences from `<score>.memory.md`.
+- `accept_harmony_licence(...)` / `remove_harmony_licence(...)` - Persist or remove composer-approved harmonic licences so they are auto-filtered on future checks.
+- `save_score_tonalities(keys)` - Persist validated modulation/tonality maps per measure range.
+- `log_review_pass(measures, summary, notes)` - Record review progress and score state across sessions.
 
 ### **Utilities**
 - `undo()` - Undo last action
@@ -238,12 +248,14 @@ await processSequence(sequence)
 ## File Structure
 
 ```
-mcp-musescore/
+mcp-musescore-polyphony/
+├── .github/workflows/ci.yml            # Automated tests and privacy hygiene checks
 ├── server.py                           # Python MCP server entry point
 ├── musescore-mcp-websocket.qml         # MuseScore plugin
-├── requirements.txt
+├── pyproject.toml                      # Python packaging metadata
+├── requirements.txt                    # Python dependencies
+├── mcp_config.example.json             # Sample Claude Desktop MCP config
 ├── README.md
-├── sprint_backlog.md                   # Agile sprint tracker
 ├── skills/                             # Custom agent skills
 │   └── relecture_partition/
 │       └── SKILL.md
@@ -257,8 +269,10 @@ mcp-musescore/
 ├── tests/                              # Automated unit tests
 │   ├── fixtures/
 │   │   └── score_dump.json
+│   ├── test_choral_improvements.py
 │   ├── test_lilypond_converter.py
-│   └── test_lilypond_writer.py
+│   ├── test_lilypond_writer.py
+│   └── test_score_memory.py
 └── src/                                # Source code modules
     ├── __init__.py
     ├── client/                         # WebSocket client functionality
@@ -268,18 +282,21 @@ mcp-musescore/
     │   ├── __init__.py
     │   ├── analysis.py                 # Score analysis and harmony rules checking
     │   ├── connection.py               # Connection management tools
+    │   ├── memory.py                   # Persistent per-score .memory.md tools
     │   ├── navigation.py               # Score navigation tools
-    │   ├── notes_measures.py           # Note and measure manipulation
+    │   ├── notes_measures.py           # Note, measure, and write_lilypond tools
     │   ├── sequences.py                # Batch operation tools
     │   ├── staff_instruments.py        # Staff and instrument tools
     │   └── time_tempo.py               # Timing and tempo tools
     ├── types/                          # Type definitions
     │   ├── __init__.py
     │   └── action_types.py             # WebSocket action type definitions
-    └── utils/                          # LilyPond parsing and formatting
+    └── utils/                          # LilyPond parsing, memory, and formatting
         ├── lilypond_converter.py       # Score JSON to LilyPond converter
         ├── lilypond_writer.py          # LilyPond syntax to MuseScore action compiler
-        └── response_formatter.py       # LLM token-saving response formatter
+        ├── measure_formatter.py        # Measure table and choral layout formatter
+        ├── response_formatter.py       # LLM token-saving response formatter
+        └── score_memory.py             # .memory.md serialization and licence matching
 ```
 
 ## MIDI Pitch Reference

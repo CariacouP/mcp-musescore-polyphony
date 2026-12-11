@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  hygiene:
+    name: Hygiene & Privacy Guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check for forbidden local/agent files
+        run: |
+          FORBIDDEN=$(git ls-files | grep -E '(^|/)(mcp_config\.json|AGENTS\.md|CLAUDE\.md|GEMINI\.md|session_summary\.md|sprint_backlog\.md|\.env|\.agents|\.claude|\.cursor|\.gemini|\.windsurf)(/|$)' || true)
+          if [ -n "$FORBIDDEN" ]; then
+            echo "ERROR: Forbidden local or agent files are tracked:"
+            echo "$FORBIDDEN"
+            exit 1
+          fi
+
+      - name: Check for hardcoded personal paths
+        run: |
+          MATCHES=$(git grep -n -E '(/Users/[A-Za-z0-9._-]+|/home/[A-Za-z0-9._-]+|C:\\Users\\[A-Za-z0-9._-]+)' -- . ':!.github/workflows/ci.yml' ':!README.md' || true)
+          if [ -n "$MATCHES" ]; then
+            echo "ERROR: Hardcoded personal paths detected in tracked files:"
+            echo "$MATCHES"
+            exit 1
+          fi
+
+  tests:
+    name: Unit Tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -p "test_*.py" -v

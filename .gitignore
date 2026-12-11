@@ -211,7 +211,24 @@ __marimo__/
 
 # MCP Knowledge Base
 knowledge/
-.agents
 
-# Local machine-specific launcher
+# Local machine-specific configs and launchers
+mcp_config.json
 scripts/musescore-mcp-launcher.sh
+
+# AI agent instructions, configs, and scratchpads
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+.agents
+.agents/
+.claude/
+.cursor/
+.gemini/
+.windsurf/
+
+# Internal dev notes and per-score memory
+session_summary.md
+sprint_backlog.md
+*.memory.md
+
