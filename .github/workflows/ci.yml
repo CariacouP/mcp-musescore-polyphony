@@ -45,10 +45,16 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Install dependencies
+      - name: Install package and dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install .
+
+      - name: Verify CLI entry point
+        run: |
+          cd /tmp
+          mcp-musescore-polyphony --version
+          mcp-musescore-polyphony --help
 
       - name: Run unit tests
         run: python -m unittest discover -s tests -p "test_*.py" -v

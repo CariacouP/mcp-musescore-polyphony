@@ -55,8 +55,34 @@ Ton rôle :
 9. Sois conversationnel, direct et constructif dans tes retours."""
 
 
-# Main entry point
-if __name__ == "__main__":
+def main() -> None:
+    """CLI entry point for the MuseScore MCP server."""
+    if "--version" in sys.argv or "-V" in sys.argv:
+        from importlib.metadata import PackageNotFoundError, version
+        try:
+            pkg_version = version("mcp-musescore-polyphony")
+        except PackageNotFoundError:
+            pkg_version = "1.0.0"
+        print(f"mcp-musescore-polyphony {pkg_version}")
+        return
+
+    if "--help" in sys.argv or "-h" in sys.argv:
+        print(
+            "Usage: mcp-musescore-polyphony [--http [--host HOST] [--port PORT] [--allowed-host HOST]] [--sse] [--version]\n"
+            "\n"
+            "MuseScore MCP server with LilyPond polyphony translation, harmony analysis, and per-score memory.\n"
+            "\n"
+            "Options:\n"
+            "  --http               Run in streamable-http mode (endpoint /mcp)\n"
+            "  --host HOST          Host to bind in --http mode (default: 127.0.0.1)\n"
+            "  --port PORT          Port to bind in --http mode (default: 8000)\n"
+            "  --allowed-host HOST  Extra allowed host for DNS-rebinding protection (repeatable)\n"
+            "  --sse                Run in SSE mode on 127.0.0.1:8000\n"
+            "  -V, --version        Show package version and exit\n"
+            "  -h, --help           Show this help message and exit"
+        )
+        return
+
     if "--http" in sys.argv:
         from mcp.server.transport_security import TransportSecuritySettings
         # Remote MCP (streamable-http) : endpoint /mcp
@@ -102,4 +128,9 @@ if __name__ == "__main__":
         sys.stderr.flush()
         logger.info("MuseScore MCP Server is running")
         mcp.run()
+
+
+# Main entry point
+if __name__ == "__main__":
+    main()
 

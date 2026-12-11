@@ -10,6 +10,17 @@ A Model Context Protocol (MCP) server that provides programmatic control over Mu
 
 ![Demo GIF](./assets/mcp-muse.gif)
 
+## What Makes This Server Different
+
+Standard MuseScore bridges send raw nested JSON dumps that cause LLMs to lose rhythmic alignment on polyphonic scores. This server adds a full musical translation and analysis layer:
+
+| Capability | Raw JSON Bridge | MuseScore MCP (Polyphony & LilyPond) |
+| --- | --- | --- |
+| **Score Reading** | Verbose JSON arrays | Clean multi-voice LilyPond (`\voiceOne`..`\voiceFour`) with automatic spacer padding (`s4.`) |
+| **Polyphonic Writing** | Single-note cursor calls | Batch compilation from LilyPond syntax (`write_lilypond`) with auto-measure append |
+| **Harmony & Choral QA** | None | `check_harmony_rules` + `simulate_harmony_changes` (severity levels, modulations, vocal ergonomics) |
+| **Session Continuity** | Stateless | Persistent `<score>.memory.md` storing review passes, tonalities, and composer-accepted licences |
+
 ## Prerequisites
 
 - MuseScore 3.x or 4.x
@@ -33,19 +44,38 @@ First, save the QML plugin code to your MuseScore plugins directory:
 3. Find "MuseScore API Server" and check the box to enable it
 4. Click **OK**
 
-### 3. Setup Python Environment
+### 3. Install & Configure the MCP Server
+
+#### Option A: Quick Start with `uvx` (No manual clone required)
+
+Add to your Claude Desktop configuration file (`~/Library/Application Support/Claude/claude_desktop_config.json` on macOS, `%APPDATA%\Claude\claude_desktop_config.json` on Windows):
+
+```json
+{
+  "mcpServers": {
+    "musescore": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "git+https://github.com/CariacouP/mcp-musescore-polyphony.git",
+        "mcp-musescore-polyphony"
+      ]
+    }
+  }
+}
+```
+
+#### Option B: Local Development Setup
 
 ```bash
 git clone https://github.com/CariacouP/mcp-musescore-polyphony.git
 cd mcp-musescore-polyphony
 python -m venv .venv
 source .venv/bin/activate  # On Windows: .venv\Scripts\activate
-pip install -r requirements.txt
+pip install -e .
 ```
 
-### 4. Configure Claude Desktop
-
-Copy `mcp_config.example.json` and add its contents to your Claude Desktop configuration file:
+Copy `mcp_config.example.json` and update the paths in your Claude Desktop configuration file:
 
 **macOS**: `~/Library/Application Support/Claude/claude_desktop_config.json`
 **Windows**: `%APPDATA%\Claude\claude_desktop_config.json`
@@ -119,7 +149,7 @@ musescore4
 
 ## Features
 
-This MCP server provides comprehensive MuseScore control. **🌟 NEW in this fork:** Built-in automatic, flawless multi-voice Polyphony & Temporal layout mapping to LilyPond!
+This MCP server provides comprehensive MuseScore control with built-in multi-voice LilyPond translation, harmony analysis, and persistent per-score memory.
 
 ### **Navigation & Cursor Control**
 - `get_cursor_info()` - Get current cursor position and selection info
@@ -314,3 +344,10 @@ Duration format: `{"numerator": int, "denominator": int}`
 - **Quarter note**: `{"numerator": 1, "denominator": 4}`
 - **Eighth note**: `{"numerator": 1, "denominator": 8}`
 - **Dotted quarter**: `{"numerator": 3, "denominator": 8}`
+
+## Credits & License
+
+Originally based on [ghchen99/mcp-musescore](https://github.com/ghchen99/mcp-musescore) by George Chen (MIT License).
+Extended with LilyPond polyphony translation, choral harmony analysis, and persistent per-score memory by Luca Bankofski.
+
+Licensed under the [MIT License](./LICENSE).
