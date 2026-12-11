@@ -257,7 +257,7 @@ mcp-musescore-polyphony/
 ├── mcp_config.example.json             # Sample Claude Desktop MCP config
 ├── README.md
 ├── skills/                             # Custom agent skills
-│   └── relecture_partition/
+│   └── score_review/
 │       └── SKILL.md
 ├── scripts/                            # Utility and integration scripts
 │   ├── dump_score.py
