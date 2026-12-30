@@ -8,6 +8,7 @@ from .time_tempo import setup_time_tempo_tools
 from .sequences import setup_sequence_tools
 from .analysis import setup_analysis_tools
 from .memory import setup_memory_tools
+from .audio_export import setup_audio_export_tools
 
 __all__ = [
     "setup_connection_tools",
@@ -17,5 +18,6 @@ __all__ = [
     "setup_time_tempo_tools",
     "setup_sequence_tools",
     "setup_analysis_tools",
-    "setup_memory_tools"
+    "setup_memory_tools",
+    "setup_audio_export_tools"
 ]

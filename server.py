@@ -13,7 +13,8 @@ from src.tools import (
     setup_time_tempo_tools,
     setup_sequence_tools,
     setup_analysis_tools,
-    setup_memory_tools
+    setup_memory_tools,
+    setup_audio_export_tools
 )
 
 # Set up logging
@@ -37,6 +38,19 @@ setup_time_tempo_tools(mcp, client)
 setup_sequence_tools(mcp, client)
 setup_analysis_tools(mcp, client)
 setup_memory_tools(mcp, client)
+setup_audio_export_tools(mcp, client)
+
+# Optionally inherit headless Not Angka / OMR / transposition tools from partition-tool
+try:
+    from pathlib import Path as _Path
+    _sibling_pt = _Path(__file__).resolve().parent.parent / "partition-tool" / "src"
+    if _sibling_pt.is_dir() and str(_sibling_pt) not in sys.path:
+        sys.path.insert(0, str(_sibling_pt))
+    from partition_tool.mcp_server import register_partition_tools as _register_partition_tools
+    _register_partition_tools(mcp)
+    logger.info("Registered partition-tool conversion tools on MuseScore MCP Server.")
+except Exception as _pt_err:
+    logger.debug("partition-tool optional tools not loaded: %s", _pt_err)
 
 @mcp.prompt("harmony_expert")
 def harmony_expert_prompt() -> str:

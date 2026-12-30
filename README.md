@@ -20,11 +20,13 @@ Standard MuseScore bridges send raw nested JSON dumps that cause LLMs to lose rh
 | **Polyphonic Writing** | Single-note cursor calls | Batch compilation from LilyPond syntax (`write_lilypond`) with auto-measure append |
 | **Harmony & Choral QA** | None | `check_harmony_rules` + `simulate_harmony_changes` (severity levels, modulations, vocal ergonomics) |
 | **Session Continuity** | Stateless | Persistent `<score>.memory.md` storing review passes, tonalities, and composer-accepted licences |
+| **Voice MP3 Export** | Staff-only manual export | Non-destructive `export_voice_audio` (solo or highlight/focus mix) even on 2-staff SATB short scores |
 
 ## Prerequisites
 
 - MuseScore 3.x or 4.x
 - Python 3.12+
+- `ffmpeg` (optional, required only for `highlight` / focus voice MP3 mixing)
 - Claude Desktop or compatible MCP client
 
 ## Setup
@@ -195,6 +197,10 @@ This MCP server provides comprehensive MuseScore control with built-in multi-voi
 - `save_score_tonalities(keys)` - Persist validated modulation/tonality maps per measure range.
 - `log_review_pass(measures, summary, notes)` - Record review progress and score state across sessions.
 
+### **Voice-by-Voice MP3 Audio Export**
+- `list_exportable_voices(score_path=None)` - Inspect the active (or specified) `.mscz` score and list its detected layout (`short_score_satb`, `open_score_satb`, or `custom`) and exportable voice presets.
+- `export_voice_audio(targets="tutti", mode="solo", background_volume=0.25, output_dir=None, score_path=None, bitrate=192, sound_profile=None)` - Export non-destructive MP3 recordings to `<score_dir>/audio/` using MuseScore CLI on a temporary copy (never modifies the open score). Supports individual voices (`soprano`, `alto`, `tenor`, `basse`), groups (`femmes`, `hommes`, `tutti`, `all`), explicit `staff:N:voice:V` selectors, and `solo`, `highlight` (target voice forward + other voices attenuated via `ffmpeg`), or `both` modes.
+
 ### **Utilities**
 - `undo()` - Undo last action
 - `set_time_signature(numerator, denominator)` - Change time signature
@@ -299,6 +305,7 @@ mcp-musescore-polyphony/
 ├── tests/                              # Automated unit tests
 │   ├── fixtures/
 │   │   └── score_dump.json
+│   ├── test_audio_exporter.py
 │   ├── test_choral_improvements.py
 │   ├── test_lilypond_converter.py
 │   ├── test_lilypond_writer.py
@@ -311,6 +318,7 @@ mcp-musescore-polyphony/
     ├── tools/                          # MCP tool implementations
     │   ├── __init__.py
     │   ├── analysis.py                 # Score analysis and harmony rules checking
+    │   ├── audio_export.py             # Non-destructive voice-by-voice MP3 export tools
     │   ├── connection.py               # Connection management tools
     │   ├── memory.py                   # Persistent per-score .memory.md tools
     │   ├── navigation.py               # Score navigation tools
@@ -322,6 +330,7 @@ mcp-musescore-polyphony/
     │   ├── __init__.py
     │   └── action_types.py             # WebSocket action type definitions
     └── utils/                          # LilyPond parsing, memory, and formatting
+        ├── audio_exporter.py           # MSCZ XML voice filtering, MuseScore CLI & ffmpeg mixer
         ├── lilypond_converter.py       # Score JSON to LilyPond converter
         ├── lilypond_writer.py          # LilyPond syntax to MuseScore action compiler
         ├── measure_formatter.py        # Measure table and choral layout formatter
