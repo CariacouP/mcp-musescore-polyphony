@@ -110,6 +110,45 @@ def setup_notes_measures_tools(mcp: Any, client: MuseScoreClient) -> None:
         """
         return await run_and_format_response(client, "clearAnnotations", {"prefix": prefix})
 
+    def _extract_measure_timing(score_res: Any) -> tuple[int, Dict[int, int], Dict[int, int], int]:
+        """Extract real measure count, startTick map, durationTicks map, and fallback duration."""
+        num_measures = 0
+        measure_start_ticks: Dict[int, int] = {}
+        measure_durations: Dict[int, int] = {}
+        default_ticks = 1920
+
+        if not isinstance(score_res, dict):
+            return num_measures, measure_start_ticks, measure_durations, default_ticks
+
+        res_payload = score_res.get("result", score_res)
+        if not isinstance(res_payload, dict):
+            return num_measures, measure_start_ticks, measure_durations, default_ticks
+
+        analysis = res_payload.get("analysis", {})
+        if not isinstance(analysis, dict):
+            return num_measures, measure_start_ticks, measure_durations, default_ticks
+
+        num_measures = int(analysis.get("numMeasures", 0) or 0)
+        measures_list = analysis.get("measures", [])
+        if isinstance(measures_list, list):
+            for idx, m_info in enumerate(measures_list):
+                if not isinstance(m_info, dict):
+                    continue
+                m_num = int(m_info.get("measure", idx + 1))
+                if "startTick" in m_info and m_info["startTick"] is not None:
+                    measure_start_ticks[m_num] = int(m_info["startTick"])
+                if "durationTicks" in m_info and m_info["durationTicks"]:
+                    dur = int(m_info["durationTicks"])
+                    if dur > 0:
+                        measure_durations[m_num] = dur
+            if measure_durations:
+                from collections import Counter
+                default_ticks = Counter(measure_durations.values()).most_common(1)[0][0]
+            if num_measures == 0 and measures_list:
+                num_measures = len(measures_list)
+
+        return num_measures, measure_start_ticks, measure_durations, default_ticks
+
     @mcp.tool()
     async def write_lilypond(
         lilypond_code: str,
@@ -128,29 +167,56 @@ def setup_notes_measures_tools(mcp: Any, client: MuseScoreClient) -> None:
         """
         try:
             from ..utils.lilypond_writer import lilypond_to_actions
-            actions, max_measure = lilypond_to_actions(lilypond_code, start_measure=start_measure, staff_idx=staff_idx)
+
+            # Read real measure boundaries from live score BEFORE computing ticks
+            score_res = await client.send_command("getScore")
+            num_measures, measure_start_ticks, measure_durations, default_ticks = _extract_measure_timing(score_res)
+
+            actions, max_measure = lilypond_to_actions(
+                lilypond_code,
+                start_measure=start_measure,
+                staff_idx=staff_idx,
+                time_sig_ticks=default_ticks,
+                measure_start_ticks=measure_start_ticks or None,
+                measure_durations=measure_durations or None,
+            )
             
             if not actions:
                 return "No playable music elements found in provided LilyPond code."
 
-            # Check if we need to auto-append measures
-            score_res = await client.send_command("getScore")
-            num_measures = 0
-            if isinstance(score_res, dict):
-                res_payload = score_res.get("result", score_res)
-                if isinstance(res_payload, dict):
-                    analysis = res_payload.get("analysis", {})
-                    num_measures = analysis.get("numMeasures", 0)
-
+            # Auto-append measures if needed, then refresh real measure ticks
             if num_measures > 0 and max_measure > num_measures:
                 needed = max_measure - num_measures
                 await client.send_command("appendMeasure", {"count": needed})
+                refreshed_res = await client.send_command("getScore")
+                _, refreshed_starts, refreshed_durs, refreshed_default = _extract_measure_timing(refreshed_res)
+                if refreshed_starts:
+                    measure_start_ticks = refreshed_starts
+                    measure_durations = refreshed_durs
+                    default_ticks = refreshed_default
+                    actions, max_measure = lilypond_to_actions(
+                        lilypond_code,
+                        start_measure=start_measure,
+                        staff_idx=staff_idx,
+                        time_sig_ticks=default_ticks,
+                        measure_start_ticks=measure_start_ticks,
+                        measure_durations=measure_durations or None,
+                    )
 
             # Process the action sequence
             res = await client.send_command("processSequence", {"sequence": actions})
             
             if isinstance(res, dict) and (res.get("status") == "success" or res.get("success") is True):
-                return f"[Message] Successfully written LilyPond snippet into measure(s) {start_measure} to {max_measure} (Staff {staff_idx}, {len(actions)} actions)."
+                actual_start_tick = measure_start_ticks.get(
+                    start_measure,
+                    actions[0]["params"].get("startTick", 0)
+                )
+                actual_dur_ticks = measure_durations.get(start_measure, default_ticks)
+                return (
+                    f"[Message] Successfully written LilyPond snippet into measure(s) "
+                    f"{start_measure} to {max_measure} (Staff {staff_idx}, {len(actions)} actions, "
+                    f"startTick={actual_start_tick}, durationTicks={actual_dur_ticks})."
+                )
             else:
                 err = res.get("error", "Unknown error") if isinstance(res, dict) else str(res)
                 return f"Error executing LilyPond sequence: {err}"

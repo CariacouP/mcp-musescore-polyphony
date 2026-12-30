@@ -135,10 +135,64 @@ def split_lilypond_voices(lily_code: str) -> List[str]:
     return [cleaned]
 
 
-def parse_voice_tokens(voice_code: str, start_measure: int = 1, time_sig_ticks: int = 1920) -> List[MusicElement]:
+def _get_measure_duration(
+    measure_num: int,
+    measure_durations: Optional[Dict[int, int]],
+    fallback_ticks: int
+) -> int:
+    """Return the real duration in ticks for measure_num, or fallback_ticks."""
+    if measure_durations and measure_num in measure_durations:
+        dur = measure_durations[measure_num]
+        if isinstance(dur, int) and dur > 0:
+            return dur
+    return fallback_ticks
+
+
+def _advance_ticks(
+    current_measure: int,
+    current_tick_in_meas: int,
+    dur_ticks: int,
+    measure_durations: Optional[Dict[int, int]],
+    fallback_ticks: int
+) -> Tuple[int, int]:
+    """Advance (measure, tick_in_measure) using real per-measure durations."""
+    current_tick_in_meas += dur_ticks
+    while True:
+        meas_dur = _get_measure_duration(current_measure, measure_durations, fallback_ticks)
+        if meas_dur <= 0 or current_tick_in_meas < meas_dur:
+            break
+        current_tick_in_meas -= meas_dur
+        current_measure += 1
+    return current_measure, current_tick_in_meas
+
+
+def _get_measure_start_tick(
+    measure_num: int,
+    measure_start_ticks: Optional[Dict[int, int]],
+    measure_durations: Optional[Dict[int, int]],
+    fallback_ticks: int
+) -> int:
+    """Return the real startTick for measure_num, extrapolating only past the last known measure."""
+    if measure_start_ticks:
+        if measure_num in measure_start_ticks:
+            return measure_start_ticks[measure_num]
+        last_m = max(measure_start_ticks.keys())
+        if measure_num > last_m:
+            last_dur = _get_measure_duration(last_m, measure_durations, fallback_ticks)
+            return measure_start_ticks[last_m] + last_dur + (measure_num - last_m - 1) * fallback_ticks
+    return (measure_num - 1) * fallback_ticks
+
+
+def parse_voice_tokens(
+    voice_code: str,
+    start_measure: int = 1,
+    time_sig_ticks: int = 1920,
+    measure_durations: Optional[Dict[int, int]] = None
+) -> List[MusicElement]:
     """
     Parse a single voice string into a list of MusicElement objects.
-    Tracks measures either by explicit '|' bar checks or by accumulating ticks.
+    Tracks measures either by explicit '|' bar checks or by accumulating ticks
+    against each measure's real duration when provided.
     """
     elements: List[MusicElement] = []
     current_measure = start_measure
@@ -181,10 +235,9 @@ def parse_voice_tokens(voice_code: str, start_measure: int = 1, time_sig_ticks: 
             elem.tick_in_measure = current_tick_in_meas
             elements.append(elem)
 
-            current_tick_in_meas += dur_ticks
-            if current_tick_in_meas >= time_sig_ticks:
-                current_measure += current_tick_in_meas // time_sig_ticks
-                current_tick_in_meas = current_tick_in_meas % time_sig_ticks
+            current_measure, current_tick_in_meas = _advance_ticks(
+                current_measure, current_tick_in_meas, dur_ticks, measure_durations, time_sig_ticks
+            )
             continue
 
         if chord_token:
@@ -211,10 +264,9 @@ def parse_voice_tokens(voice_code: str, start_measure: int = 1, time_sig_ticks: 
 
                 if elem.pitches:
                     elements.append(elem)
-                    current_tick_in_meas += dur_ticks
-                    if current_tick_in_meas >= time_sig_ticks:
-                        current_measure += current_tick_in_meas // time_sig_ticks
-                        current_tick_in_meas = current_tick_in_meas % time_sig_ticks
+                    current_measure, current_tick_in_meas = _advance_ticks(
+                        current_measure, current_tick_in_meas, dur_ticks, measure_durations, time_sig_ticks
+                    )
             continue
 
         if note_token:
@@ -233,10 +285,9 @@ def parse_voice_tokens(voice_code: str, start_measure: int = 1, time_sig_ticks: 
                 elem.tick_in_measure = current_tick_in_meas
                 elements.append(elem)
 
-                current_tick_in_meas += dur_ticks
-                if current_tick_in_meas >= time_sig_ticks:
-                    current_measure += current_tick_in_meas // time_sig_ticks
-                    current_tick_in_meas = current_tick_in_meas % time_sig_ticks
+                current_measure, current_tick_in_meas = _advance_ticks(
+                    current_measure, current_tick_in_meas, dur_ticks, measure_durations, time_sig_ticks
+                )
             except Exception as e:
                 logger.warning(f"Error parsing note {pitch_str}: {e}")
             continue
@@ -248,11 +299,14 @@ def lilypond_to_actions(
     lily_code: str,
     start_measure: int = 1,
     staff_idx: int = 0,
-    time_sig_ticks: int = 1920
+    time_sig_ticks: int = 1920,
+    measure_start_ticks: Optional[Dict[int, int]] = None,
+    measure_durations: Optional[Dict[int, int]] = None
 ) -> Tuple[List[Dict[str, Any]], int]:
     """
     Converts a LilyPond snippet into a structured list of MuseScore actions for processSequence.
     Guarantees strict voice ordering (Voice 0 first, then Voice 1, etc.) per measure.
+    Uses real measure start ticks and durations when supplied from MuseScore.
     
     Returns:
     - actions: List of MuseScore command dicts (e.g. [{"action": "addNote", "params": {...}}])
@@ -265,7 +319,12 @@ def lilypond_to_actions(
     max_measure = start_measure
 
     for v_idx, v_code in enumerate(voice_strings):
-        parsed = parse_voice_tokens(v_code, start_measure=start_measure, time_sig_ticks=time_sig_ticks)
+        parsed = parse_voice_tokens(
+            v_code,
+            start_measure=start_measure,
+            time_sig_ticks=time_sig_ticks,
+            measure_durations=measure_durations
+        )
         parsed_voices[v_idx] = parsed
         for el in parsed:
             if el.measure > max_measure:
@@ -290,13 +349,16 @@ def lilypond_to_actions(
 
     # Build sequence
     for m in sorted(measures_map.keys()):
+        meas_start_tick = _get_measure_start_tick(
+            m, measure_start_ticks, measure_durations, time_sig_ticks
+        )
         for v_idx in sorted(measures_map[m].keys()):
             voice_elements = measures_map[m][v_idx]
             if not voice_elements:
                 continue
 
             for elem_idx, elem in enumerate(voice_elements):
-                abs_start_tick = (m - 1) * time_sig_ticks + elem.tick_in_measure
+                abs_start_tick = meas_start_tick + elem.tick_in_measure
 
                 if elem.is_rest:
                     params: Dict[str, Any] = {

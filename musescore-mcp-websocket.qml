@@ -116,12 +116,12 @@ MuseScore {
         try {
             var result = operation();
             curScore.endCmd();
-            isTransactionActive = false;
             return result;
         } catch (e) {
-            curScore.endCmd(true);
-            isTransactionActive = false;
+            try { curScore.endCmd(true); } catch (rollbackErr) {}
             return { error: e.toString() };
+        } finally {
+            isTransactionActive = false;
         }
     }
 
@@ -151,13 +151,14 @@ MuseScore {
     }
 
     /**
-     * Calculates the starting tick of a given 1-based measure number.
-     * Uses score time signature or defaults to 1920 ticks (4/4 time signature).
+     * Calculates the starting tick of a given 1-based measure number
+     * by walking actual MuseScore measures (safe for irregular measure lengths).
      */
     function getMeasureStartTick(measureNum) {
         if (!curScore) return 0;
         try {
             var cursor = curScore.newCursor();
+            cursor.track = 0;
             cursor.rewind(0);
             for (var m = 1; m < measureNum; m++) {
                 if (!cursor.nextMeasure()) break;
@@ -166,6 +167,27 @@ MuseScore {
         } catch (e) {
             return (measureNum - 1) * 1920;
         }
+    }
+
+    /**
+     * Returns { startTick, endTick } for a 1-based measure number using real measure boundaries.
+     */
+    function getMeasureBounds(measureNum) {
+        if (!curScore) return { startTick: 0, endTick: 0 };
+        var cursor = curScore.newCursor();
+        cursor.track = 0;
+        cursor.rewind(0);
+        for (var m = 1; m < measureNum; m++) {
+            if (!cursor.nextMeasure()) break;
+        }
+        var startTick = cursor.tick;
+        var endTick = startTick;
+        if (cursor.nextMeasure()) {
+            endTick = cursor.tick;
+        } else if (curScore.lastSegment) {
+            endTick = curScore.lastSegment.tick;
+        }
+        return { startTick: startTick, endTick: endTick };
     }
 
     /**
@@ -316,9 +338,50 @@ MuseScore {
     // CORE OPERATIONS
     // ========================================
 
+    function getScoreStateFingerprint() {
+        if (!curScore) return "";
+        var parts = [String(curScore.nmeasures), String(curScore.nstaves)];
+        try {
+            var lastTick = curScore.lastSegment ? curScore.lastSegment.tick : 0;
+            parts.push(String(lastTick));
+            var fpCursor = curScore.newCursor();
+            fpCursor.track = 0;
+            fpCursor.rewind(0);
+            var seg = fpCursor.segment;
+            var count = 0;
+            while (seg) {
+                var sig = seg.tick + ":";
+                for (var t = 0; t < curScore.nstaves * 4; t++) {
+                    var el = seg.elementAt(t);
+                    if (el && (el.name === "Chord" || el.name === "Rest")) {
+                        var dur = el.actualDuration ? el.actualDuration.ticks : 0;
+                        sig += t + el.name[0] + dur;
+                        if (el.name === "Chord" && el.notes) {
+                            var keys = Object.keys(el.notes);
+                            for (var k = 0; k < keys.length; k++) {
+                                sig += "." + el.notes[keys[k]].pitch;
+                            }
+                        }
+                        sig += ",";
+                    }
+                }
+                parts.push(sig);
+                count++;
+                var nextSeg = seg.next;
+                if (!nextSeg || nextSeg === seg || count > 20000) break;
+                seg = nextSeg;
+            }
+        } catch (e) {}
+        return parts.join("|");
+    }
+
     function undo() {
         if (!curScore) return { error: "No score open" };
+        if (isTransactionActive) {
+            return { success: false, error: "Cannot undo while a transaction is active" };
+        }
         try {
+            var beforeFp = getScoreStateFingerprint();
             if (typeof curScore.undo === "function") {
                 curScore.undo();
             } else if (typeof curScore.doCommand === "function") {
@@ -326,7 +389,14 @@ MuseScore {
             } else {
                 cmd("undo");
             }
+            var afterFp = getScoreStateFingerprint();
             syncStateToSelection();
+            if (beforeFp !== "" && beforeFp === afterFp) {
+                return {
+                    success: false,
+                    error: "Undo command had no effect on score state (MuseScore 4 QML cmd('undo') limitation). Press Cmd+Z / Ctrl+Z directly in MuseScore to undo the batched transaction."
+                };
+            }
             return { success: true, message: "Undo executed" };
         } catch (e) {
             return { error: e.toString() };
@@ -862,30 +932,41 @@ MuseScore {
         }
 
         return executeWithUndo(function() {
-            syncStateToSelection();
+            var hasExplicitPos = (params.startTick !== undefined || params.measure !== undefined || params.measureNum !== undefined);
+            if (!hasExplicitPos && !isTransactionActive) {
+                syncStateToSelection();
+            }
             
             var cursor = createCursor(params);
             cursor.setDuration(params.duration.numerator, params.duration.denominator);
             cursor.addRest();
-            cursor.rewindToTick(selectionState.startTick);
+
+            if (!hasExplicitPos && selectionState && selectionState.startTick !== undefined) {
+                cursor.rewindToTick(selectionState.startTick);
+            }
 
             if (params.advanceCursorAfterAction) {
                 cursor.next();
             }
 
             var element = processElement(cursor.element);
+            var elemDuration = element ? (element.durationTicks || 480) : 480;
             var startTick = cursor.tick;
             var staffIdx = cursor.staffIdx;
 
-            curScore.selection.clear();
-            curScore.selection.selectRange(startTick, startTick + element.durationTicks, staffIdx, staffIdx + 1);
+            if (!isTransactionActive) {
+                try {
+                    curScore.selection.clear();
+                    curScore.selection.selectRange(startTick, startTick + elemDuration, staffIdx, staffIdx + 1);
+                } catch (e) {}
+            }
 
             selectionState = {
                 startStaff: staffIdx,
                 endStaff: staffIdx + 1,
                 startTick: startTick,
-                elements: [element],
-                totalDuration: element.durationTicks
+                elements: element ? [element] : [],
+                totalDuration: elemDuration
             };
 
             return { success: true, message: "Rest added", currentSelection: selectionState };
@@ -1036,11 +1117,10 @@ MuseScore {
     function deleteSelection(params) {
         return executeWithUndo(function() {
             if (params && params.measure) {
-                var startTick = getMeasureStartTick(params.measure);
-                var endTick = startTick + 1920;
+                var bounds = getMeasureBounds(params.measure);
                 try {
                     curScore.selection.clear();
-                    curScore.selection.selectRange(startTick, endTick, 0, curScore.nstaves);
+                    curScore.selection.selectRange(bounds.startTick, bounds.endTick, 0, curScore.nstaves);
                 } catch (e) {}
             }
             
